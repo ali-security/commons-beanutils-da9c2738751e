@@ -1,0 +1,106 @@
+name: seal-build
+
+# Upstream commons-beanutils 1.9.2 ships no CI (no GitHub Actions, no Travis).
+# This workflow mirrors the Maven release build: commons-parent 33, source/target
+# 1.5 compiled with JDK 7 (the published jar's Build-Jdk is 1.7.0_55), Maven 3.3.9,
+# `-Prelease` (the only profile that binds jar:test-jar), full surefire suite.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ZULU7: zulu7.56.0.11-ca-jdk7.0.352-linux_x64
+      MAVEN_VERSION: 3.3.9
+      MAVEN_OPTS: "-Xmx1g -XX:MaxPermSize=256m -Dhttps.protocols=TLSv1.2 -Duser.name=oheger"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JDK 7 and Maven downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/seal-tools
+          key: seal-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.ZULU7 }}-maven-${{ env.MAVEN_VERSION }}
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ runner.os }}-jdk7-${{ hashFiles('pom.xml') }}
+          restore-keys: m2-${{ runner.os }}-jdk7-
+
+      - name: Install Zulu JDK 7 and Maven 3.3.9
+        run: |
+          set -euo pipefail
+          mkdir -p ~/seal-tools
+          cd ~/seal-tools
+          if [ ! -x jdk7/bin/javac ]; then
+            curl -fsSL "https://cdn.azul.com/zulu/bin/${ZULU7}.tar.gz" -o jdk7.tar.gz
+            mkdir -p jdk7 && tar -xzf jdk7.tar.gz -C jdk7 --strip-components=1 && rm jdk7.tar.gz
+          fi
+          if [ ! -x maven/bin/mvn ]; then
+            curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o maven.tar.gz
+            mkdir -p maven && tar -xzf maven.tar.gz -C maven --strip-components=1 && rm maven.tar.gz
+          fi
+          echo "JAVA_HOME=$HOME/seal-tools/jdk7" >> "$GITHUB_ENV"
+          echo "$HOME/seal-tools/jdk7/bin" >> "$GITHUB_PATH"
+          echo "$HOME/seal-tools/maven/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          java -version
+          GATES="-Drat.skip=true -Dclirr.skip=true -Dcheckstyle.skip=true -Dfindbugs.skip=true -Danimal.sniffer.skip=true -Djapicmp.skip=true"
+          RELEASE_SKIPS="-Dgpg.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dassembly.skipAssembly=true"
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn -B -V -e clean package -Prelease $GATES $RELEASE_SKIPS -Dtest='${{ inputs.test-filter }}' -DfailIfNoTests=false
+          else
+            mvn -B -V -e clean package -Prelease $GATES $RELEASE_SKIPS
+          fi
+
+      - name: Print output of failed tests
+        if: failure()
+        run: |
+          for f in $(grep -l -E '<(failure|error)' target/surefire-reports/TEST-*.xml 2>/dev/null); do
+            c=$(basename "$f" .xml); c=${c#TEST-}
+            echo "=== $c ==="
+            if [ -f "target/surefire-reports/$c.txt" ]; then cat "target/surefire-reports/$c.txt"; fi
+            if [ -f "target/surefire-reports/$c-output.txt" ]; then tail -100 "target/surefire-reports/$c-output.txt"; fi
+          done
+
+      - name: Test summary
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, xml.etree.ElementTree as ET
+          tot = fail = err = skip = 0
+          skipped = []
+          for p in sorted(glob.glob("target/surefire-reports/TEST-*.xml")):
+              r = ET.parse(p).getroot()
+              tot += int(r.get("tests", 0)); fail += int(r.get("failures", 0))
+              err += int(r.get("errors", 0)); skip += int(r.get("skipped", 0))
+              for tc in r.iter("testcase"):
+                  s = tc.find("skipped")
+                  if s is not None:
+                      skipped.append("%s.%s: %s" % (tc.get("classname"), tc.get("name"), s.get("message") or "no message recorded"))
+          for line in skipped:
+              print("SKIPPED " + line)
+          print("TOTAL tests=%d passed=%d failures=%d errors=%d skipped=%d" % (tot, tot - fail - err - skip, fail, err, skip))
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: commons-beanutils-jars
+          path: |
+            target/commons-beanutils-1.9.2.jar
+            target/commons-beanutils-1.9.2-tests.jar
+          if-no-files-found: error
