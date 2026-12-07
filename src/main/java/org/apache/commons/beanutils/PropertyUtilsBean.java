@@ -181,13 +181,17 @@ public class PropertyUtilsBean {
 
     /**
      * Resets the {@link BeanIntrospector} objects registered at this instance. After this
-     * method was called, only the default {@code BeanIntrospector} is registered.
+     * method was called, only the default {@code BeanIntrospector} and the
+     * {@link SuppressPropertiesBeanIntrospector#SUPPRESS_CLASS} introspector (which
+     * suppresses the {@code class} property to prevent access to the class loader)
+     * are registered.
      *
      * @since 1.9
      */
     public final void resetBeanIntrospectors() {
         introspectors.clear();
         introspectors.add(DefaultBeanIntrospector.INSTANCE);
+        introspectors.add(SuppressPropertiesBeanIntrospector.SUPPRESS_CLASS);
     }
 
     /**
